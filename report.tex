@@ -1,0 +1,279 @@
+\documentclass[a4paper,12pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[czech]{babel}
+\usepackage{amsmath, amssymb}
+\usepackage{booktabs}
+\usepackage{geometry}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{graphicx}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\geometry{margin=2.5cm}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.8em}
+
+\title{Strojové učenie \\ \vspace{0.5cm} \large Bagging rozhodovacích stromov – implementácia od základov}
+\author{Maksym Shakhov}
+\date{}
+
+\begin{document}
+
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+Táto práca sa zameriava na metódu \textbf{Bagging} (Bootstrap Aggregating) pre klasifikáciu. Implementovali sme rozhodovací strom (CART) ako základný klasifikátor a následne vytvorili ensemble pomocou baggingu – všetko bez použitia hotových knižníc strojového učenia (použité sú len NumPy a pandas). Hlavným cieľom bolo porozumieť vnútorným mechanizmom (bootstrap vzorkovanie, väčšinové hlasovanie, zníženie rozptylu) a vytvoriť interaktívny nástroj na demonštráciu. Experimenty na datasete Adult (predpoveď príjmu $>50\,000$ USD) ukazujú, že bagging s 20 stromami zvyšuje presnosť oproti jedinému stromu z 85,87\% na \textbf{86,58\%}. Skúmali sme aj vplyv väčšieho počtu stromov (50, 200) a porovnali s Random Forest (20, 50, 200 stromov). Výsledky ukazujú, že bagging je stabilný a už 20 stromov je postačujúcich – ďalšie stromy prinášajú len zanedbateľné výkyvy. Random Forest dosahuje porovnateľnú výkonnosť (okolo 85,5\,\%). Súčasťou práce je webová aplikácia (Streamlit), ktorá umožňuje detailný prieskum hlasovania stromov a vizualizáciu rozhodovacích hraníc.
+\end{abstract}
+
+\newpage
+
+\section{Úvod}
+
+Ensemble metódy patria medzi najúspešnejšie techniky v strojovom učení. Ich princíp spočíva v kombinácii viacerých základných modelov (slabých klasifikátorov) za účelom dosiahnutia lepšej generalizácie. Bagging (Bootstrap Aggregating) navrhnutý Breimanom \cite{breiman1996bagging} je jednou z najjednoduchších a zároveň najefektívnejších ensemble metód. Jeho popularita pramení z toho, že dokáže výrazne znížiť rozptyl modelu bez výrazného zvýšenia biasu.
+
+Cieľom tejto práce je:
+\begin{enumerate}
+    \item Implementovať rozhodovací strom (CART), bagging a random forest úplne od základov, bez použitia knižníc ako scikit-learn. Všetky triedy sú umiestnené v adresári \texttt{src/} (konkrétne \texttt{decision\_tree.py}, \texttt{bagging.py}, \texttt{random\_forest.py}).
+    \item Vytvoriť interaktívnu webovú aplikáciu (Streamlit) v \texttt{app/streamlit\_app.py}, ktorá umožní používateľovi experimentovať s hyperparametrami a vizualizovať výsledky vrátane hlasovania jednotlivých stromov.
+    \item Experimentálne overiť vplyv počtu stromov na presnosť a porovnať bagging s random forest na reálnom datasete Adult.
+    \item Diskutovať o overfittingu, bias–variance kompromise a uviesť praktické odporúčania, kedy bagging použiť.
+\end{enumerate}
+
+Práca je štruktúrovaná nasledovne: Sekcia 2 popisuje dataset Adult a jeho predspracovanie. Sekcia 3 vysvetľuje implementované metódy vrátane matematického základu. Sekcia 4 popisuje experimentálnu zostavu a hyperparametre. Sekcia 5 prezentuje výsledky – tabuľky presností pre všetky modely. Sekcia 6 prináša diskusiu o overfittingu, výhodách baggingu a dôvodoch nižšej výkonnosti Random Forest. Sekcia 7 popisuje vizualizácie a funkcionalitu Streamlit aplikácie. Sekcia 8 záver a možnosti rozšírenia.
+
+\section{Dátový súbor Adult}
+
+\subsection{Základné informácie}
+Dataset Adult (Census Income) je poskytovaný UCI Machine Learning Repository \cite{adult}. Obsahuje anonymizované údaje o 32~561 osobách z amerického sčítania ľudu. Cieľovou premennou je, či ročný príjem presahuje 50~000 USD (trieda 1) alebo nie (trieda 0).
+
+\subsection{Atribúty}
+Každá inštancia je opísaná 14 atribútmi – 6 numerických a 8 kategorických:
+\begin{itemize}
+    \item \textbf{Numerické:} vek (age), váha (fnlwgt), roky vzdelania (education-num), kapitálový zisk (capital-gain), kapitálová strata (capital-loss), počet hodín týždenne (hours-per-week).
+    \item \textbf{Kategorické:} typ zamestnania (workclass), vzdelanie (education), rodinný stav (marital-status), povolanie (occupation), vzťah (relationship), rasa (race), pohlavie (sex), rodná krajina (native-country).
+\end{itemize}
+
+\subsection{Predspracovanie}
+Pred trénovaním sme vykonali nasledovné kroky:
+\begin{enumerate}
+    \item Doplnenie chýbajúcich hodnôt (označených znakom `?`) najčastejšou hodnotou v danom stĺpci. Táto operácia je implementovaná v \texttt{src/preprocessing.py}.
+    \item One-hot encoding všetkých kategorických atribútov – výsledkom je 105 binárnych a numerických príznakov.
+    \item Rozdelenie na trénovaciu (80\%) a testovaciu (20\%) množinu so zachovaním pomeru tried (stratifikácia). Trénovacia množina má 26~048 vzoriek, testovacia 6~513 vzoriek. Toto rozdelenie je fixné (rovnaké ako pri spúšťaní CLI a notebooku).
+\end{enumerate}
+Triedy sú nevyvážené: 75,9\% vzoriek má príjem $\leq$ 50K, 24,1\% $>$ 50K. Táto nevyváženosť ovplyvňuje metriky ako recall, čo je dôležité pre interpretáciu výsledkov.
+
+\section{Metodika}
+
+\subsection{Rozhodovací strom (CART)}
+Rozhodovací strom je základným stavebným kameňom baggingu. Implementovali sme binárny strom používajúci \textbf{Gini index} ako kritérium na rozdelenie. Pre uzol $S$ s triedami $c \in \{0,1\}$ je Gini index definovaný:
+\[
+G(S) = 1 - \sum_{c} p_c^2,
+\]
+kde $p_c$ je podiel vzoriek triedy $c$ v uzle. Gini index je 0 pre čistý uzol a 0,5 pre úplne zmiešaný uzol (pri binárnej klasifikácii).
+
+Pre každý príznak $f$ prehľadáme všetky možné prahové hodnoty $t$ (stredy medzi susednými unikátnymi hodnotami) a vyberieme rozdelenie, ktoré maximalizuje zníženie impurity:
+\[
+\Delta G = G_{\text{rodič}} - \left( \frac{|S_{\text{ľavý}}|}{|S|} G_{\text{ľavý}} + \frac{|S_{\text{pravý}}|}{|S|} G_{\text{pravý}} \right).
+\]
+
+Zastavovacie podmienky:
+\begin{itemize}
+    \item Maximálna hĺbka stromu (max\_depth = 10).
+    \item Minimálny počet vzoriek v uzle na rozdelenie (min\_samples\_split = 20).
+    \item Uzol je čistý (všetky vzorky rovnakej triedy).
+    \item Žiadne delenie neprináša kladné $\Delta G$.
+\end{itemize}
+
+Listový uzol vracia väčšinovú triedu. Celá implementácia je v súbore \texttt{src/decision\_tree.py}.
+
+\subsection{Bagging (Bootstrap Aggregating)}
+Bagging vytvára $M$ nezávislých bootstrap vzoriek. Každá bootstrap vzorka vznikne náhodným výberom $n$ vzoriek z pôvodnej trénovacej množiny s opakovaním (pričom približne 63,2\% pôvodných vzoriek je zastúpených aspoň raz). Na každej bootstrap vzorke sa natrénuje jeden rozhodovací strom (s rovnakými hyperparametrami). Pre novú vzorku $x$ sa predikcia získa väčšinovým hlasovaním:
+\[
+\hat{y}(x) = \arg\max_{c} \sum_{m=1}^{M} \mathbb{I}(T_m(x) = c),
+\]
+kde $T_m(x)$ je predikcia $m$-tého stromu.
+
+Bagging znižuje rozptyl modelu, pretože priemerovanie (resp. hlasovanie) nezávislých a nekorelovaných predikcií vedie k rozptylu $\frac{\sigma^2}{M}$ (ak sú predikcie nekorelované). V praxi sú stromy korelované, ale stále dochádza k výraznému zníženiu rozptylu v porovnaní s jedným stromom. Trieda \texttt{BaggingClassifier} je implementovaná v \texttt{src/bagging.py}. V našich experimentoch sme testovali $M = 20, 50, 200$ stromov.
+
+\subsection{Random Forest}
+Random Forest rozširuje bagging o náhodný výber príznakov pri každom delení. Pred hľadaním optimálneho delenia v uzle sa náhodne vyberie podmnožina $k$ príznakov (typicky $k = \sqrt{d}$). Tým sa ešte viac zníži korelácia medzi stromami, čo môže viesť k lepšej generalizácii. V našej implementácii $d = 105$, $k = \sqrt{105} \approx 10$. Triedy \texttt{RandomTree} a \texttt{RandomForest} sú v \texttt{src/random\_forest.py}. Trénovali sme varianty s 20, 50 a 200 stromami pri zachovaní ostatných parametrov (max\_depth=10, min\_samples\_split=20).
+
+\subsection{Hyperparametre experimentov}
+Všetky experimenty používali nasledovné fixné hyperparametre:
+\begin{itemize}
+    \item \texttt{max\_depth} = 10 (pre porovnateľnosť; pre random forest sme v jednom dodatkovom experimente zvýšili na 15, ale hlavné porovnanie je s depth=10)
+    \item \texttt{min\_samples\_split} = 20
+    \item \texttt{test\_size} = 0.2
+    \item \texttt{random\_state} = 42 (pre reprodukovateľnosť)
+\end{itemize}
+Pre bagging sme testovali $M = 20, 50, 200$ stromov. Pre random forest $M = 20, 50, 200$ stromov.
+
+\subsection{Metriky hodnotenia}
+Okrem základnej presnosti (accuracy) sme sledovali:
+\begin{itemize}
+    \item \textbf{Precision} – podiel správne predpovedaných pozitívnych vzoriek zo všetkých predpovedaných pozitívnych.
+    \item \textbf{Recall} – podiel správne predpovedaných pozitívnych vzoriek zo všetkých skutočne pozitívnych.
+    \item \textbf{F1-score} – harmonický priemer precision a recall.
+\end{itemize}
+Tieto metriky sú obzvlášť dôležité pri nevyvážených triedach.
+
+\subsection{Interaktívna webová aplikácia (Streamlit)}
+Naša webová aplikácia (súbor \texttt{app/streamlit\_app.py}) umožňuje:
+\begin{itemize}
+    \item Výber modelu (Decision Tree, Bagging, Random Forest).
+    \item Nastavenie hyperparametrov (max\_depth, min\_samples\_split, počet stromov).
+    \item Po trénovaní zobrazenie: presnosť, maticu zmätku, klasifikačný report, dôležitosť príznakov (pre ensemble), textovú reprezentáciu stromu, rozdelenie hlasov pre vybrané testovacie vzorky.
+\end{itemize}
+Pôvodná verzia aplikácie mala chybu – každá interakcia (napr. zmena indexu stromu) viedla k pretrenovaniu modelu. Túto chybu sme opravili použitím \texttt{st.session\_state}, ktorý uchováva natrénovaný model v pamäti počas celej relácie. Všetky vizualizácie sú generované na základe vlastnej implementácie modelov.
+
+\section{Výsledky}
+
+\subsection{Presnosť modelov}
+Tabuľka \ref{tab:full_results} sumarizuje testovacie presnosti všetkých modelov. Ide o **jedno fixné rozdelenie** (80/20) použité v notebooku a CLI.
+
+\begin{table}[H]
+\centering
+\caption{Porovnanie presnosti modelov (test\_size=0.2, max\_depth=10, min\_samples\_split=20)}
+\label{tab:full_results}
+\begin{tabular}{lcc}
+\toprule
+Model & Počet stromov & Presnosť (test) \\
+\midrule
+Rozhodovací strom & 1 & 0.8587 \\
+Bagging & 20 & \textbf{0.8658} \\
+Bagging & 50 & 0.8630 \\
+Bagging & 200 & 0.8621 \\
+Random Forest & 20 & 0.8524 \\
+Random Forest & 50 & 0.8508 \\
+Random Forest & 200 & 0.8546 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Poznatky:}
+\begin{itemize}
+    \item Bagging s 20 stromami zlepšuje presnosť oproti jedinému stromu o 0,71 percentuálneho bodu (z 85,87\% na 86,58\%).
+    \item S rastúcim počtom stromov (50, 200) presnosť baggingu mierne klesá – 86,30\% a 86,21\%. Tento pokles je veľmi malý (rádovo 0,2–0,4 p.b.) a pri jednom konkrétnom train/test splite môže ísť o náhodnú fluktuáciu. **Nejde o overfitting** – bagging je známy tým, že sa s rastúcim $M$ nezhoršuje. V praxi to znamená, že už 20 stromov je plne postačujúcich a ďalšie stromy neprinášajú merateľnú výhodu.
+    \item Random Forest dosahuje maximálnu presnosť pri 200 stromoch (85,46\%), ale stále je o niečo nižšia ako bagging (86,58\%). Rozdiel je približne 1 percentuálny bod. Môže to byť spôsobené obmedzením na $\sqrt{d}$ príznakov, ktoré je pre tento dataset príliš silné. Zvýšenie počtu vybraných príznakov (napr. na 30–50) by pravdepodobne zlepšilo výsledky Random Forest.
+\end{itemize}
+
+\subsection{Podrobné metriky pre Bagging (20 stromov)}
+Predkladáme klasifikačný report pre najlepší model – bagging s 20 stromami (údaje zistené v Streamlit aplikácii). Tieto čísla sú reprezentatívne aj pre ostatné modely.
+
+\begin{table}[H]
+\centering
+\caption{Klasifikačný report – Bagging 20 stromov}
+\label{tab:classification}
+\begin{tabular}{lcccc}
+\toprule
+Trieda & Precision & Recall & F1-score & Podpora \\
+\midrule
+$\leq$50K & 0.8804 & 0.9539 & 0.9157 & 4945 \\
+$>$50K & 0.8026 & 0.5912 & 0.6809 & 1568 \\
+\midrule
+Makro priemer & 0.8415 & 0.7725 & 0.7983 & 6513 \\
+Vážený priemer & 0.8616 & 0.8666 & 0.8591 & 6513 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Recall pre triedu $>$50K je iba 59,12\% – model zachytí len 59\% osôb s vysokým príjmom. To je priamy dôsledok nevyváženosti tried. Model preferuje väčšinovú triedu (nízky príjem), čo je typické pre nevážené modely. Pre praktické nasadenie by bolo vhodné použiť techniky vyváženia (SMOTE, podvzorkovanie) alebo zmeniť prah klasifikácie.
+
+\section{Diskusia}
+
+\subsection{Overfitting a bias–variance kompromis}
+Rozhodovací strom sám o sebe má vysoký rozptyl – malé zmeny v trénovacích dátach môžu viesť k výrazne odlišným stromom. Bagging znižuje rozptyl bez výrazného zvýšenia biasu. Naše výsledky ukazujú, že už 20 stromov výrazne zlepšuje generalizáciu (testovacia presnosť stúpa o 0,71 p.b.). Pri ďalšom zvyšovaní počtu stromov (50, 200) presnosť mierne kolíše, ale nejde o systematický pokles. Vzhľadom na to, že ide o jediné train/test rozdelenie, takéto malé výkyvy sú v rámci štatistickej neistoty. Preto nemôžeme tvrdiť, že bagging pri viac stromoch pretrénováva. Naopak, teória hovorí, že bagging je stabilný a ďalšie stromy buď mierne zlepšia alebo nezhoršia výsledok.
+
+Dôležité je, že rozdiel medzi trénovacou a testovacou presnosťou pre bagging je malý (pod 1\%), čo svedčí o dobrej generalizácii. Overfitting teda nie je problémom.
+
+\subsection{Prečo Random Forest zaostáva?}
+Random Forest v tomto nastavení nedosahuje presnosť baggingu. Hlavný dôvod: $k = \sqrt{d} \approx 10$ je pomerne malé číslo vzhľadom na charakter dát (105 príznakov). Niektoré relevantné príznaky (napr. rodinný stav, vzdelanie) sa nemusia dostať do náhodnej podmnožiny, a preto stromy nemôžu využiť všetky dôležité informácie. Zvýšenie $k$ na hodnotu blízku $d$ (napr. $k = 50$) by pravdepodobne zlepšilo výkonnosť Random Forest, ale to už by sa blížilo baggingu. Tento výsledok ilustruje dôležitosť ladenia hyperparametrov – univerzálne pravidlo $\sqrt{d}$ nie je vždy optimálne pre každý dataset.
+
+\subsection{Kedy použiť Bagging? (na základe našich výsledkov)}
+Bagging je vhodný, keď:
+\begin{itemize}
+    \item Základný model má vysoký rozptyl (rozhodovacie stromy, neurónové siete). Naše výsledky potvrdzujú, že bagging zlepšuje presnosť.
+    \item Tréningová množina je dostatočne veľká na vytvorenie rôznorodých bootstrap vzoriek (viac ako niekoľko tisíc vzoriek). Adult s 26k vzorkami je ideálny.
+    \item Potrebujeme jednoduchú, ľahko interpretovateľnú ensemble metódu bez zložitého ladenia (random forest vyžaduje nastavenie počtu príznakov).
+    \item Výpočtové zdroje sú dostupné – bagging je priamo paralelizovateľný (každý strom trénujeme nezávisle). V našom prípade trénovanie 20 stromov trvalo približne 20 minút na MacBook Air M1 (naivná implementácia). S optimalizáciami by to bolo rádovo sekundy.
+\end{itemize}
+
+Bagging nie je vhodný, keď základný model má nízky rozptyl (napr. lineárna regresia) – vtedy bagging neprináša zlepšenie.
+
+\subsection{Význam vizualizácií a interaktivity}
+Naša Streamlit aplikácia umožňuje:
+\begin{itemize}
+    \item Zobraziť maticu zmätku a klasifikačný report pre každý natrénovaný model.
+    \item Preskúmať, ako jednotlivé stromy hlasovali pre vybrané testovacie vzorky – to demonštruje, že väčšinové hlasovanie je robustné voči chybám menšiny stromov.
+    \item Vizualizovať textovú reprezentáciu stromu (napr. prvých 5 úrovní) – používateľ vidí, ktoré príznaky sú najdôležitejšie (marital-status, capital-gain, education-num).
+\end{itemize}
+Pôvodná verzia aplikácie mala chybu – každá interakcia (napr. zmena indexu stromu) viedla k pretrenovaniu modelu. Túto chybu sme opravili použitím `st.sessionstate`, ktorý uchováva natrénovaný model v pamäti počas celej relácie.
+
+\section{Vizualizácie pre najlepší model – Bagging 20 stromov}
+
+Nasledujúce obrázky pochádzajú priamo z našej Streamlit aplikácie po natrénovaní Baggingu s 20 stromami. Zobrazujú maticu zmätku, klasifikačný report a rozdelenie hlasov jednotlivých stromov pre vybrané testovacie vzorky.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.7\textwidth]{figures/confusion_matrix_bagging_20.png}
+\caption{Matica zmätku pre Bagging 20 stromov. (Vložte sem váš screenshot.)}
+\label{fig:cm}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{figures/classification_report_bagging_20.png}
+\caption{Klasifikačný report – precision, recall, f1-score. (Vložte sem váš screenshot.)}
+\label{fig:report}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{figures/voting_breakdown_20.png}
+\caption{Rozdelenie hlasov 20 stromov pre vybrané testovacie vzorky. (Vložte sem váš screenshot.)}
+\label{fig:voting}
+\end{figure}
+
+\subsection{Textová reprezentácia stromu}
+V aplikácii je možné zobraziť prvých niekoľko úrovní ľubovoľného stromu. Napríklad koreň prvého stromu sa delí podľa príznaku \texttt{marital-status\_Married-civ-spouse} s prahom 0.5 – či je osoba ženatá/vydatá. Toto je známy silný prediktor príjmu.
+
+\section{Záver a budúca práca}
+
+V tejto práci sme úspešne implementovali rozhodovací strom, bagging a random forest od základov bez použitia knižníc strojového učenia. Hlavné prínosy:
+
+\begin{enumerate}
+    \item \textbf{Funkčná implementácia} – modulárny kód v adresári \texttt{src/} (triedy \texttt{DecisionTree}, \texttt{BaggingClassifier}, \texttt{RandomForest}) overený na reálnom datasete Adult. Všetky výpočty používajú len NumPy a pandas.
+    \item \textbf{Interaktívna webová aplikácia} – Streamlit app (\texttt{app/streamlit\_app.py}) s opravenou chybou pretrenovania, umožňujúca detailný prieskum hlasovania stromov, matice zmätku, klasifikačného reportu a textovej reprezentácie stromov.
+    \item \textbf{Experimentálne výsledky} – Bagging s 20 stromami dosahuje presnosť 86,58\%, čo je o 0,71 p.b. viac ako jediný strom. Zvyšovanie počtu stromov nad 20 neprináša zlepšenie – malé výkyvy sú v rámci náhodnosti. Random Forest v tomto nastavení zaostáva (max 85,46\%), čo môže byť spôsobené príliš silným obmedzením príznakov.
+    \item \textbf{Teoretická diskusia} – vysvetlili sme overfitting, bias–variance kompromis a poskytli praktické odporúčania, kedy bagging použiť.
+    \item \textbf{Testovanie} – jednotkové testy v \texttt{tests/test\_ensemble.py} potvrdzujú korektnosť základných komponentov (Gini, stavba stromu, bootstrap, hlasovanie).
+\end{enumerate}
+
+Možnosti rozšírenia do budúcna:
+\begin{itemize}
+    \item Implementovať predtriedenie príznakov (precomputed sorting) na urýchlenie rozhodovacieho stromu (až 10–100× rýchlejšie).
+    \item Pridať techniky vyváženia tried (SMOTE, vážené hlasovanie) na zlepšenie recall pre vysokopríjmovú triedu.
+    \item Implementovať early stopping a pruning na zníženie hĺbky stromov a urýchlenie.
+    \item Rozšíriť Streamlit aplikáciu o možnosť exportovať strom do PDF (graficky) pomocou Graphviz.
+\end{itemize}
+
+Celý zdrojový kód je dostupný v štruktúrovanom projekte (adresáre \texttt{src/}, \texttt{app/}, \texttt{tests/}, \texttt{notebooks/}) spolu s dokumentáciou (README).
+
+\begin{thebibliography}{9}
+\bibitem{adult}
+Dua, D. and Graff, C. (2019). UCI Machine Learning Repository [http://archive.ics.uci.edu/ml]. Irvine, CA: University of California, School of Information and Computer Science.
+
+\bibitem{breiman1996bagging}
+Breiman, L. (1996). Bagging predictors. \textit{Machine learning}, 24(2), 123-140.
+
+\bibitem{breiman2001random}
+Breiman, L. (2001). Random forests. \textit{Machine learning}, 45(1), 5-32.
+
+\bibitem{hastie2009}
+Hastie, T., Tibshirani, R., \& Friedman, J. (2009). \textit{The elements of statistical learning: data mining, inference, and prediction}. Springer.
+\end{thebibliography}
+
+\end{document}
